@@ -1,0 +1,580 @@
+{
+  "name": "Portfolio Workflow 1 \u2014 B2B Invoice & Lead Auto-Processor",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "ingest-document",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "node-webhook-trigger",
+      "name": "Webhook - Ingest Document",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -920,
+        0
+      ],
+      "webhookId": "ingest-document-v1"
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first().json || {};\nconst body = (item.body && typeof item.body === 'object') ? item.body : item;\n\nconst rawSource = typeof body.source_type === 'string' ? body.source_type.trim().toLowerCase() : '';\nconst senderEmail = typeof body.sender_email === 'string' ? body.sender_email.trim() : '';\nconst subject = typeof body.subject === 'string' ? body.subject.trim() : '';\nconst rawText = typeof body.raw_text === 'string' ? body.raw_text.trim() : '';\n\nconst errors = [];\nif (!['invoice', 'lead'].includes(rawSource)) {\n  errors.push(\"source_type must be 'invoice' or 'lead'\");\n}\nif (!senderEmail || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(senderEmail)) {\n  errors.push('sender_email must be a valid email address');\n}\nif (!subject) {\n  errors.push('subject is required');\n}\nif (!rawText) {\n  errors.push('raw_text is required');\n}\n\nif (errors.length > 0) {\n  return [{\n    json: {\n      is_valid: false,\n      http_status: 400,\n      error: 'Validation failed',\n      details: errors,\n      received_source_type: rawSource || null,\n      timestamp: new Date().toISOString()\n    }\n  }];\n}\n\nconst invoiceSchema = {\n  type: 'OBJECT',\n  properties: {\n    vendor_name: { type: 'STRING' },\n    invoice_number: { type: 'STRING' },\n    invoice_date: { type: 'STRING', description: 'YYYY-MM-DD format if present' },\n    due_date: { type: 'STRING', description: 'YYYY-MM-DD format if present' },\n    currency: { type: 'STRING', description: 'ISO 4217 code e.g. USD, INR, EUR' },\n    total_amount: { type: 'NUMBER' },\n    line_items_summary: { type: 'STRING' },\n    confidence_score: { type: 'NUMBER', description: '0.0 to 1.0 extraction confidence' }\n  },\n  required: [\n    'vendor_name',\n    'invoice_number',\n    'invoice_date',\n    'due_date',\n    'currency',\n    'total_amount',\n    'line_items_summary',\n    'confidence_score'\n  ]\n};\n\nconst leadSchema = {\n  type: 'OBJECT',\n  properties: {\n    contact_name: { type: 'STRING' },\n    company: { type: 'STRING' },\n    budget_signal: { type: 'STRING' },\n    urgency_tier: { type: 'STRING', enum: ['High', 'Medium', 'Low'] },\n    intent_summary: { type: 'STRING' },\n    recommended_next_action: { type: 'STRING' }\n  },\n  required: [\n    'contact_name',\n    'company',\n    'budget_signal',\n    'urgency_tier',\n    'intent_summary',\n    'recommended_next_action'\n  ]\n};\n\nconst instruction = rawSource === 'invoice'\n  ? 'Extract structured B2B invoice details from the document below. Use exact values from the text and estimate confidence_score between 0.0 and 1.0. Return valid JSON matching the schema only.'\n  : 'Extract structured B2B inbound sales lead details from the message below. Classify urgency_tier strictly as High, Medium, or Low. Return valid JSON matching the schema only.';\n\nconst prompt = `${instruction}\\n\\nSender Email: ${senderEmail}\\nSubject: ${subject}\\nDocument:\\n${rawText}`;\n\nreturn [{\n  json: {\n    is_valid: true,\n    source_type: rawSource,\n    sender_email: senderEmail,\n    subject,\n    raw_text: rawText,\n    received_at: new Date().toISOString(),\n    gemini_request_body: {\n      contents: [{ parts: [{ text: prompt }] }],\n      generationConfig: {\n        temperature: 0.1,\n        responseMimeType: 'application/json',\n        responseSchema: rawSource === 'invoice' ? invoiceSchema : leadSchema\n      }\n    }\n  }\n}];"
+      },
+      "id": "node-validate-normalize",
+      "name": "Validate & Normalize",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -680,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-is-valid",
+              "leftValue": "={{ $json.is_valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "node-if-valid",
+      "name": "Is Valid Payload?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'error', error: $json.error, details: $json.details, received_source_type: $json.received_source_type, timestamp: $json.timestamp }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "node-respond-400",
+      "name": "Respond 400 Validation Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        -200,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.gemini_request_body) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "node-gemini-extract",
+      "name": "AI Extract (Gemini)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -180,
+        -100
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500,
+      "onError": "continueErrorOutput",
+      "notes": "Configure an HTTP Header Auth credential (header: x-goog-api-key, value: your GEMINI_API_KEY) in n8n Credentials before activating."
+    },
+    {
+      "parameters": {
+        "jsCode": "const meta = $('Validate & Normalize').first().json;\nconst resp = $input.first().json || {};\n\ntry {\n  const candidates = resp.candidates || [];\n  if (!candidates.length || !candidates[0].content || !candidates[0].content.parts || !candidates[0].content.parts.length) {\n    throw new Error('Gemini response missing candidates[0].content.parts[0]');\n  }\n  const text = candidates[0].content.parts[0].text;\n  const extracted = JSON.parse(text);\n\n  const requiredKeys = meta.source_type === 'invoice'\n    ? ['vendor_name', 'invoice_number', 'invoice_date', 'due_date', 'currency', 'total_amount', 'line_items_summary', 'confidence_score']\n    : ['contact_name', 'company', 'budget_signal', 'urgency_tier', 'intent_summary', 'recommended_next_action'];\n\n  const missing = requiredKeys.filter((k) => extracted[k] === undefined || extracted[k] === null || extracted[k] === '');\n  if (missing.length > 0) {\n    throw new Error('Extracted JSON missing required keys: ' + missing.join(', '));\n  }\n\n  return [{\n    json: {\n      parse_ok: true,\n      source_type: meta.source_type,\n      sender_email: meta.sender_email,\n      subject: meta.subject,\n      received_at: meta.received_at,\n      processed_at: new Date().toISOString(),\n      model_version: resp.modelVersion || 'gemini-3.5-flash-lite',\n      extracted\n    }\n  }];\n} catch (err) {\n  return [{\n    json: {\n      parse_ok: false,\n      source_type: meta.source_type || null,\n      error: 'AI extraction parsing failed',\n      details: err.message,\n      timestamp: new Date().toISOString()\n    }\n  }];\n}"
+      },
+      "id": "node-parse-ai",
+      "name": "Parse & Validate AI Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        60,
+        -140
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-parse-ok",
+              "leftValue": "={{ $json.parse_ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "node-if-parse-ok",
+      "name": "Parse Succeeded?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        300,
+        -140
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const errItem = $input.first().json || {};\nconst errMsg = (errItem.error && typeof errItem.error === 'object')\n  ? (errItem.error.message || JSON.stringify(errItem.error))\n  : (errItem.error || errItem.message || 'Upstream AI API request failed');\nconst details = errItem.details || errItem.description || null;\nreturn [{\n  json: {\n    status: 'error',\n    error: errMsg,\n    details,\n    source_type: errItem.source_type || null,\n    timestamp: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "node-format-error",
+      "name": "Format AI Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        300,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "responseCode": 502
+        }
+      },
+      "id": "node-respond-error",
+      "name": "Respond 502 Processing Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        540,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "rule-invoice",
+                    "leftValue": "={{ $json.source_type }}",
+                    "rightValue": "invoice",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "invoice"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "rule-lead",
+                    "leftValue": "={{ $json.source_type }}",
+                    "rightValue": "lead",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "lead"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "node-switch-type",
+      "name": "Route by Source Type",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        540,
+        -180
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $input.first().json;\nconst ex = d.extracted;\nreturn [{\n  json: {\n    status: 'processed',\n    source_type: 'invoice',\n    route: 'finance_ap_queue',\n    summary: `Invoice ${ex.invoice_number} from ${ex.vendor_name} for ${ex.currency} ${ex.total_amount} (due ${ex.due_date})`,\n    sender_email: d.sender_email,\n    subject: d.subject,\n    extracted: ex,\n    integrations: {\n      google_sheets: 'mocked_disabled',\n      slack: 'mocked_disabled'\n    },\n    model_version: d.model_version,\n    processed_at: d.processed_at\n  }\n}];"
+      },
+      "id": "node-format-invoice",
+      "name": "Format Invoice Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        800,
+        -280
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_INVOICES_SHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Invoices"
+        },
+        "options": {}
+      },
+      "id": "node-mock-sheets-invoice",
+      "name": "Google Sheets - Log Invoice (Mock/Disabled)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1040,
+        -280
+      ],
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "#finance-invoices"
+        },
+        "text": "={{ $json.summary }}",
+        "otherOptions": {}
+      },
+      "id": "node-mock-slack-invoice",
+      "name": "Slack - Notify Finance (Mock/Disabled)",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        1280,
+        -280
+      ],
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $input.first().json;\nconst ex = d.extracted;\nreturn [{\n  json: {\n    status: 'processed',\n    source_type: 'lead',\n    route: ex.urgency_tier === 'High' ? 'sales_priority_queue' : 'sales_nurture_queue',\n    summary: `[${ex.urgency_tier}] Lead ${ex.contact_name} (${ex.company}) \u2014 ${ex.budget_signal}`,\n    sender_email: d.sender_email,\n    subject: d.subject,\n    extracted: ex,\n    integrations: {\n      google_sheets: 'mocked_disabled',\n      slack: 'mocked_disabled'\n    },\n    model_version: d.model_version,\n    processed_at: d.processed_at\n  }\n}];"
+      },
+      "id": "node-format-lead",
+      "name": "Format Lead Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        800,
+        -40
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_LEADS_SHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Leads"
+        },
+        "options": {}
+      },
+      "id": "node-mock-sheets-lead",
+      "name": "Google Sheets - Log Lead (Mock/Disabled)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1040,
+        -40
+      ],
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "#sales-leads"
+        },
+        "text": "={{ $json.summary }}",
+        "otherOptions": {}
+      },
+      "id": "node-mock-slack-lead",
+      "name": "Slack - Notify Sales (Mock/Disabled)",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        1280,
+        -40
+      ],
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "node-respond-200",
+      "name": "Respond 200 Success",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1540,
+        -160
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook - Ingest Document": {
+      "main": [
+        [
+          {
+            "node": "Validate & Normalize",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate & Normalize": {
+      "main": [
+        [
+          {
+            "node": "Is Valid Payload?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Valid Payload?": {
+      "main": [
+        [
+          {
+            "node": "AI Extract (Gemini)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 400 Validation Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Extract (Gemini)": {
+      "main": [
+        [
+          {
+            "node": "Parse & Validate AI Output",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format AI Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse & Validate AI Output": {
+      "main": [
+        [
+          {
+            "node": "Parse Succeeded?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Succeeded?": {
+      "main": [
+        [
+          {
+            "node": "Route by Source Type",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format AI Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format AI Error": {
+      "main": [
+        [
+          {
+            "node": "Respond 502 Processing Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by Source Type": {
+      "main": [
+        [
+          {
+            "node": "Format Invoice Summary",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Lead Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Invoice Summary": {
+      "main": [
+        [
+          {
+            "node": "Google Sheets - Log Invoice (Mock/Disabled)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Sheets - Log Invoice (Mock/Disabled)": {
+      "main": [
+        [
+          {
+            "node": "Slack - Notify Finance (Mock/Disabled)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack - Notify Finance (Mock/Disabled)": {
+      "main": [
+        [
+          {
+            "node": "Respond 200 Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Lead Summary": {
+      "main": [
+        [
+          {
+            "node": "Google Sheets - Log Lead (Mock/Disabled)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Sheets - Log Lead (Mock/Disabled)": {
+      "main": [
+        [
+          {
+            "node": "Slack - Notify Sales (Mock/Disabled)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack - Notify Sales (Mock/Disabled)": {
+      "main": [
+        [
+          {
+            "node": "Respond 200 Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "staticData": null,
+  "pinData": {}
+}

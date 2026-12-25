@@ -1,0 +1,393 @@
+{
+  "name": "Portfolio Workflow 2 \u2014 Automated AI UGC Ad Creative Pipeline",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "generate-ugc-pack",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "wf2-webhook-trigger",
+      "name": "Webhook - Generate UGC Pack",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -960,
+        0
+      ],
+      "webhookId": "generate-ugc-pack-v1"
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first().json || {};\nconst body = (item.body && typeof item.body === 'object') ? item.body : item;\n\nconst clean = (val) => (typeof val === 'string' ? val.trim() : '');\n\nconst brandName = clean(body.brand_name);\nconst productName = clean(body.product_name);\nconst targetAudience = clean(body.target_audience);\nconst keyBenefit = clean(body.key_benefit);\nconst platform = clean(body.platform).toLowerCase();\nconst tone = clean(body.tone);\n\nconst allowedPlatforms = ['tiktok', 'reels', 'shorts'];\nconst errors = [];\n\nif (!brandName) errors.push('brand_name is required');\nif (!productName) errors.push('product_name is required');\nif (!targetAudience) errors.push('target_audience is required');\nif (!keyBenefit) errors.push('key_benefit is required');\nif (!allowedPlatforms.includes(platform)) {\n  errors.push(\"platform must be one of: 'tiktok', 'reels', 'shorts'\");\n}\nif (!tone) errors.push('tone is required');\n\nif (errors.length > 0) {\n  return [{\n    json: {\n      is_valid: false,\n      http_status: 400,\n      error: 'Validation failed',\n      details: errors,\n      received_platform: platform || null,\n      timestamp: new Date().toISOString()\n    }\n  }];\n}\n\nconst ugcSchema = {\n  type: 'OBJECT',\n  properties: {\n    hooks: {\n      type: 'ARRAY',\n      description: 'Exactly 3 scroll-stopping 3-second opening hooks',\n      items: {\n        type: 'OBJECT',\n        properties: {\n          angle: { type: 'STRING' },\n          spoken_line: { type: 'STRING' },\n          on_screen_text: { type: 'STRING' }\n        },\n        required: ['angle', 'spoken_line', 'on_screen_text']\n      }\n    },\n    script_30s: {\n      type: 'ARRAY',\n      description: 'Timed scene breakdown covering ~30 seconds',\n      items: {\n        type: 'OBJECT',\n        properties: {\n          timestamp: { type: 'STRING', description: 'e.g. 0-3s, 3-10s' },\n          visual_direction: { type: 'STRING' },\n          spoken_voiceover: { type: 'STRING' },\n          b_roll_or_caption: { type: 'STRING' }\n        },\n        required: ['timestamp', 'visual_direction', 'spoken_voiceover', 'b_roll_or_caption']\n      }\n    },\n    cta_variants: {\n      type: 'ARRAY',\n      description: 'Exactly 2 call-to-action ending variants',\n      items: { type: 'STRING' }\n    },\n    production_checklist: {\n      type: 'ARRAY',\n      description: 'Concise filming and editing notes tailored to the platform',\n      items: { type: 'STRING' }\n    },\n    ad_copy: {\n      type: 'OBJECT',\n      properties: {\n        primary_text: { type: 'STRING' },\n        hashtags: {\n          type: 'ARRAY',\n          description: 'Up to 5 relevant hashtags including #',\n          items: { type: 'STRING' }\n        }\n      },\n      required: ['primary_text', 'hashtags']\n    }\n  },\n  required: ['hooks', 'script_30s', 'cta_variants', 'production_checklist', 'ad_copy']\n};\n\nconst platformNotes = {\n  tiktok: '9:16 vertical, fast jump cuts every 1.5-2.5s, native-style caption overlays above the bottom UI safe zone.',\n  reels: '9:16 vertical, crisp natural lighting, hook text centered in 4:5 feed crop safe zone, rhythmic pacing.',\n  shorts: '9:16 vertical, bold high-contrast text captions, clear spoken problem-solution arc, tight loopable ending.'\n};\n\nconst prompt = [\n  'You are a senior performance creative director specializing in high-converting UGC video ads.',\n  'Generate a complete, ready-to-shoot 30-second UGC ad creative pack strictly matching the JSON schema.',\n  'Rules:',\n  '- Provide EXACTLY 3 distinct opening hooks in hooks (each 3 seconds or less).',\n  '- Provide 4 to 6 timed scenes in script_30s totaling roughly 30 seconds.',\n  '- Provide EXACTLY 2 distinct endings in cta_variants.',\n  '- Provide 4 to 6 concise filming/editing bullets in production_checklist tailored to the platform.',\n  '- Provide at most 5 hashtags in ad_copy.hashtags.',\n  '',\n  `Brand: ${brandName}`,\n  `Product: ${productName}`,\n  `Target Audience: ${targetAudience}`,\n  `Key Benefit: ${keyBenefit}`,\n  `Platform: ${platform} (${platformNotes[platform]})`,\n  `Tone: ${tone}`\n].join('\\n');\n\nreturn [{\n  json: {\n    is_valid: true,\n    brand_name: brandName,\n    product_name: productName,\n    target_audience: targetAudience,\n    key_benefit: keyBenefit,\n    platform,\n    tone,\n    received_at: new Date().toISOString(),\n    gemini_request_body: {\n      contents: [{ parts: [{ text: prompt }] }],\n      generationConfig: {\n        temperature: 0.7,\n        responseMimeType: 'application/json',\n        responseSchema: ugcSchema\n      }\n    }\n  }\n}];"
+      },
+      "id": "wf2-validate-normalize",
+      "name": "Validate & Normalize",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -700,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "wf2-cond-valid",
+              "leftValue": "={{ $json.is_valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf2-if-valid",
+      "name": "Is Valid Payload?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -460,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'error', error: $json.error, details: $json.details, received_platform: $json.received_platform, timestamp: $json.timestamp }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "wf2-respond-400",
+      "name": "Respond 400 Validation Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        -200,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.gemini_request_body) }}",
+        "options": {
+          "timeout": 35000
+        }
+      },
+      "id": "wf2-gemini-director",
+      "name": "AI Creative Director (Gemini)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -200,
+        -100
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500,
+      "onError": "continueErrorOutput",
+      "notes": "Configure an HTTP Header Auth credential (header: x-goog-api-key, value: your GEMINI_API_KEY) in n8n Credentials before activating."
+    },
+    {
+      "parameters": {
+        "jsCode": "const meta = $('Validate & Normalize').first().json;\nconst resp = $input.first().json || {};\n\ntry {\n  const candidates = resp.candidates || [];\n  if (!candidates.length || !candidates[0].content || !candidates[0].content.parts || !candidates[0].content.parts.length) {\n    throw new Error('Gemini response missing candidates[0].content.parts[0]');\n  }\n\n  const parsed = JSON.parse(candidates[0].content.parts[0].text);\n\n  const hooks = Array.isArray(parsed.hooks) ? parsed.hooks : [];\n  const script30s = Array.isArray(parsed.script_30s) ? parsed.script_30s : [];\n  const ctaVariants = Array.isArray(parsed.cta_variants) ? parsed.cta_variants : [];\n  const productionChecklist = Array.isArray(parsed.production_checklist) ? parsed.production_checklist : [];\n  const adCopy = (parsed.ad_copy && typeof parsed.ad_copy === 'object') ? parsed.ad_copy : {};\n  const rawTags = Array.isArray(adCopy.hashtags) ? adCopy.hashtags : [];\n  const hashtags = rawTags\n    .map((t) => (typeof t === 'string' ? t.trim() : ''))\n    .filter(Boolean)\n    .slice(0, 5);\n\n  const qualityIssues = [];\n  if (hooks.length !== 3) qualityIssues.push(`Expected 3 hooks, got ${hooks.length}`);\n  if (script30s.length === 0) qualityIssues.push('script_30s must be non-empty');\n  if (ctaVariants.length < 2) qualityIssues.push(`Expected 2 cta_variants, got ${ctaVariants.length}`);\n  if (!adCopy.primary_text || typeof adCopy.primary_text !== 'string') qualityIssues.push('ad_copy.primary_text missing');\n\n  return [{\n    json: {\n      parse_ok: qualityIssues.length === 0,\n      quality_issues: qualityIssues,\n      brand_name: meta.brand_name,\n      product_name: meta.product_name,\n      target_audience: meta.target_audience,\n      key_benefit: meta.key_benefit,\n      platform: meta.platform,\n      tone: meta.tone,\n      received_at: meta.received_at,\n      processed_at: new Date().toISOString(),\n      model_version: resp.modelVersion || 'gemini-3.5-flash-lite',\n      creative_pack: {\n        hooks,\n        script_30s: script30s,\n        cta_variants: ctaVariants.slice(0, 2),\n        production_checklist: productionChecklist,\n        ad_copy: {\n          primary_text: adCopy.primary_text || '',\n          hashtags\n        }\n      }\n    }\n  }];\n} catch (err) {\n  return [{\n    json: {\n      parse_ok: false,\n      error: 'AI creative pack parsing failed',\n      details: err.message,\n      platform: meta.platform || null,\n      timestamp: new Date().toISOString()\n    }\n  }];\n}"
+      },
+      "id": "wf2-parse-ai",
+      "name": "Parse & Validate AI Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        60,
+        -140
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "wf2-cond-quality",
+              "leftValue": "={{ $json.parse_ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf2-if-quality",
+      "name": "Quality Check (3 Hooks & Script)?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        320,
+        -140
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const errItem = $input.first().json || {};\nconst errMsg = (errItem.error && typeof errItem.error === 'object')\n  ? (errItem.error.message || JSON.stringify(errItem.error))\n  : (errItem.error || errItem.message || 'Upstream AI creative generation failed');\nconst details = errItem.quality_issues || errItem.details || errItem.description || null;\nreturn [{\n  json: {\n    status: 'error',\n    error: errMsg,\n    details,\n    platform: errItem.platform || null,\n    timestamp: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "wf2-format-error",
+      "name": "Format AI Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        320,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "responseCode": 502
+        }
+      },
+      "id": "wf2-respond-502",
+      "name": "Respond 502 Processing Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        560,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $input.first().json;\nconst pack = d.creative_pack;\nreturn [{\n  json: {\n    status: 'generated',\n    platform: d.platform,\n    tone: d.tone,\n    campaign: {\n      brand_name: d.brand_name,\n      product_name: d.product_name,\n      target_audience: d.target_audience,\n      key_benefit: d.key_benefit\n    },\n    brief_summary: `${d.brand_name} \u2014 ${d.product_name} (${d.platform.toUpperCase()} | ${d.tone}) | ${pack.hooks.length} hooks, ${pack.script_30s.length} scenes, ${pack.cta_variants.length} CTAs, ${pack.ad_copy.hashtags.length} hashtags`,\n    creative_pack: pack,\n    integrations: {\n      notion: 'mocked_disabled',\n      google_drive: 'mocked_disabled'\n    },\n    model_version: d.model_version,\n    processed_at: d.processed_at\n  }\n}];"
+      },
+      "id": "wf2-format-brief",
+      "name": "Format Creative Brief",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        580,
+        -180
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "page",
+        "operation": "create",
+        "title": "={{ $json.brief_summary }}",
+        "options": {}
+      },
+      "id": "wf2-mock-notion",
+      "name": "Notion - Save Creative Brief (Mock/Disabled)",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2.2,
+      "position": [
+        840,
+        -180
+      ],
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "operation": "createFromText",
+        "name": "={{ $json.campaign.brand_name + ' - ' + $json.platform + ' - UGC Brief.json' }}",
+        "content": "={{ JSON.stringify($json.creative_pack, null, 2) }}",
+        "options": {}
+      },
+      "id": "wf2-mock-gdrive",
+      "name": "Google Drive - Archive Brief (Mock/Disabled)",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        1100,
+        -180
+      ],
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "wf2-respond-200",
+      "name": "Respond 200 Success",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1360,
+        -180
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook - Generate UGC Pack": {
+      "main": [
+        [
+          {
+            "node": "Validate & Normalize",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate & Normalize": {
+      "main": [
+        [
+          {
+            "node": "Is Valid Payload?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Valid Payload?": {
+      "main": [
+        [
+          {
+            "node": "AI Creative Director (Gemini)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 400 Validation Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Creative Director (Gemini)": {
+      "main": [
+        [
+          {
+            "node": "Parse & Validate AI Output",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format AI Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse & Validate AI Output": {
+      "main": [
+        [
+          {
+            "node": "Quality Check (3 Hooks & Script)?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Quality Check (3 Hooks & Script)?": {
+      "main": [
+        [
+          {
+            "node": "Format Creative Brief",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format AI Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format AI Error": {
+      "main": [
+        [
+          {
+            "node": "Respond 502 Processing Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Creative Brief": {
+      "main": [
+        [
+          {
+            "node": "Notion - Save Creative Brief (Mock/Disabled)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notion - Save Creative Brief (Mock/Disabled)": {
+      "main": [
+        [
+          {
+            "node": "Google Drive - Archive Brief (Mock/Disabled)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Drive - Archive Brief (Mock/Disabled)": {
+      "main": [
+        [
+          {
+            "node": "Respond 200 Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "staticData": null,
+  "pinData": {}
+}
