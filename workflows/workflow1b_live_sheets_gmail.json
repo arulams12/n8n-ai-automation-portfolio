@@ -1,0 +1,897 @@
+{
+  "name": "Portfolio Workflow 1B \u2014 Live Sheets & Gmail Demo",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "ingest-document-live",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "wf1b-webhook",
+      "name": "Webhook - Ingest Document (Live)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -960,
+        0
+      ],
+      "webhookId": "ingest-document-live-v1"
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first().json || {};\nconst body = (item.body && typeof item.body === 'object') ? item.body : item;\n\nconst rawSource = typeof body.source_type === 'string' ? body.source_type.trim().toLowerCase() : '';\nconst senderEmail = typeof body.sender_email === 'string' ? body.sender_email.trim() : '';\nconst subject = typeof body.subject === 'string' ? body.subject.trim() : '';\nconst rawText = typeof body.raw_text === 'string' ? body.raw_text.trim() : '';\n\nconst errors = [];\nif (!['invoice', 'lead'].includes(rawSource)) {\n  errors.push(\"source_type must be 'invoice' or 'lead'\");\n}\nif (!senderEmail || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(senderEmail)) {\n  errors.push('sender_email must be a valid email address');\n}\nif (!subject) {\n  errors.push('subject is required');\n}\nif (!rawText) {\n  errors.push('raw_text is required');\n}\n\nif (errors.length > 0) {\n  return [{\n    json: {\n      is_valid: false,\n      http_status: 400,\n      error: 'Validation failed',\n      details: errors,\n      received_source_type: rawSource || null,\n      timestamp: new Date().toISOString()\n    }\n  }];\n}\n\nconst invoiceSchema = {\n  type: 'OBJECT',\n  properties: {\n    vendor_name: { type: 'STRING' },\n    invoice_number: { type: 'STRING' },\n    invoice_date: { type: 'STRING', description: 'YYYY-MM-DD format if present' },\n    due_date: { type: 'STRING', description: 'YYYY-MM-DD format if present' },\n    currency: { type: 'STRING', description: 'ISO 4217 code e.g. USD, INR, EUR' },\n    total_amount: { type: 'NUMBER' },\n    line_items_summary: { type: 'STRING' },\n    confidence_score: { type: 'NUMBER', description: '0.0 to 1.0 extraction confidence' }\n  },\n  required: [\n    'vendor_name',\n    'invoice_number',\n    'invoice_date',\n    'due_date',\n    'currency',\n    'total_amount',\n    'line_items_summary',\n    'confidence_score'\n  ]\n};\n\nconst leadSchema = {\n  type: 'OBJECT',\n  properties: {\n    contact_name: { type: 'STRING' },\n    company: { type: 'STRING' },\n    budget_signal: { type: 'STRING' },\n    urgency_tier: { type: 'STRING', enum: ['High', 'Medium', 'Low'] },\n    intent_summary: { type: 'STRING' },\n    recommended_next_action: { type: 'STRING' }\n  },\n  required: [\n    'contact_name',\n    'company',\n    'budget_signal',\n    'urgency_tier',\n    'intent_summary',\n    'recommended_next_action'\n  ]\n};\n\nconst instruction = rawSource === 'invoice'\n  ? 'Extract structured B2B invoice details from the document below. Use exact values from the text and estimate confidence_score between 0.0 and 1.0. Return valid JSON matching the schema only.'\n  : 'Extract structured B2B inbound sales lead details from the message below. Classify urgency_tier strictly as High, Medium, or Low. Return valid JSON matching the schema only.';\n\nconst prompt = `${instruction}\\n\\nSender Email: ${senderEmail}\\nSubject: ${subject}\\nDocument:\\n${rawText}`;\n\nreturn [{\n  json: {\n    is_valid: true,\n    source_type: rawSource,\n    sender_email: senderEmail,\n    subject,\n    raw_text: rawText,\n    received_at: new Date().toISOString(),\n    gemini_request_body: {\n      contents: [{ parts: [{ text: prompt }] }],\n      generationConfig: {\n        temperature: 0.1,\n        responseMimeType: 'application/json',\n        responseSchema: rawSource === 'invoice' ? invoiceSchema : leadSchema\n      }\n    }\n  }\n}];"
+      },
+      "id": "wf1b-validate",
+      "name": "Validate & Normalize",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -720,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "wf1b-cond-valid",
+              "leftValue": "={{ $json.is_valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf1b-if-valid",
+      "name": "Is Valid Payload?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -480,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'error', error: $json.error, details: $json.details, received_source_type: $json.received_source_type, timestamp: $json.timestamp }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "wf1b-respond-400",
+      "name": "Respond 400 Validation Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        -220,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.gemini_request_body) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "wf1b-gemini",
+      "name": "AI Extract (Gemini)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -220,
+        -100
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500,
+      "onError": "continueErrorOutput",
+      "notes": "Configure an HTTP Header Auth credential (header: x-goog-api-key, value: your GEMINI_API_KEY) before activating."
+    },
+    {
+      "parameters": {
+        "jsCode": "const meta = $('Validate & Normalize').first().json;\nconst resp = $input.first().json || {};\n\ntry {\n  const candidates = resp.candidates || [];\n  if (!candidates.length || !candidates[0].content || !candidates[0].content.parts || !candidates[0].content.parts.length) {\n    throw new Error('Gemini response missing candidates[0].content.parts[0]');\n  }\n  const text = candidates[0].content.parts[0].text;\n  const extracted = JSON.parse(text);\n\n  const requiredKeys = meta.source_type === 'invoice'\n    ? ['vendor_name', 'invoice_number', 'invoice_date', 'due_date', 'currency', 'total_amount', 'line_items_summary', 'confidence_score']\n    : ['contact_name', 'company', 'budget_signal', 'urgency_tier', 'intent_summary', 'recommended_next_action'];\n\n  const missing = requiredKeys.filter((k) => extracted[k] === undefined || extracted[k] === null || extracted[k] === '');\n  if (missing.length > 0) {\n    throw new Error('Extracted JSON missing required keys: ' + missing.join(', '));\n  }\n\n  return [{\n    json: {\n      parse_ok: true,\n      source_type: meta.source_type,\n      sender_email: meta.sender_email,\n      subject: meta.subject,\n      received_at: meta.received_at,\n      processed_at: new Date().toISOString(),\n      model_version: resp.modelVersion || 'gemini-3.5-flash-lite',\n      extracted\n    }\n  }];\n} catch (err) {\n  return [{\n    json: {\n      parse_ok: false,\n      source_type: meta.source_type || null,\n      error: 'AI extraction parsing failed',\n      details: err.message,\n      timestamp: new Date().toISOString()\n    }\n  }];\n}"
+      },
+      "id": "wf1b-parse",
+      "name": "Parse & Validate AI Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        20,
+        -140
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "wf1b-cond-parse-ok",
+              "leftValue": "={{ $json.parse_ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf1b-if-parse",
+      "name": "Parse Succeeded?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        260,
+        -140
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const errItem = $input.first().json || {};\nconst errMsg = (errItem.error && typeof errItem.error === 'object')\n  ? (errItem.error.message || JSON.stringify(errItem.error))\n  : (errItem.error || errItem.message || 'Upstream integration or AI API error');\nconst details = errItem.details || errItem.description || null;\nreturn [{\n  json: {\n    status: 'error',\n    error: errMsg,\n    details,\n    source_type: errItem.source_type || null,\n    timestamp: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "wf1b-format-err",
+      "name": "Format Error Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        520,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "responseCode": 502
+        }
+      },
+      "id": "wf1b-respond-502",
+      "name": "Respond 502 Processing Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        780,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "wf1b-rule-inv",
+                    "leftValue": "={{ $json.source_type }}",
+                    "rightValue": "invoice",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "invoice"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "wf1b-rule-lead",
+                    "leftValue": "={{ $json.source_type }}",
+                    "rightValue": "lead",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "lead"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf1b-switch",
+      "name": "Route by Source Type",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        500,
+        -180
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $input.first().json;\nconst ex = d.extracted;\nreturn [{\n  json: {\n    status: 'processed',\n    source_type: 'invoice',\n    route: 'finance_ap_queue',\n    summary: `Invoice ${ex.invoice_number} from ${ex.vendor_name} for ${ex.currency} ${ex.total_amount} (due ${ex.due_date})`,\n    sender_email: d.sender_email,\n    subject: d.subject,\n    extracted: ex,\n    model_version: d.model_version,\n    processed_at: d.processed_at\n  }\n}];"
+      },
+      "id": "wf1b-format-inv",
+      "name": "Format Invoice Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        760,
+        -320
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_DEMO_SPREADSHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Invoices"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "processed_at": "={{ $json.processed_at }}",
+            "vendor_name": "={{ $json.extracted.vendor_name }}",
+            "invoice_number": "={{ $json.extracted.invoice_number }}",
+            "invoice_date": "={{ $json.extracted.invoice_date }}",
+            "due_date": "={{ $json.extracted.due_date }}",
+            "currency": "={{ $json.extracted.currency }}",
+            "total_amount": "={{ $json.extracted.total_amount }}",
+            "line_items_summary": "={{ $json.extracted.line_items_summary }}",
+            "confidence_score": "={{ $json.extracted.confidence_score }}",
+            "sender_email": "={{ $json.sender_email }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "processed_at",
+              "displayName": "processed_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "vendor_name",
+              "displayName": "vendor_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "invoice_number",
+              "displayName": "invoice_number",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "invoice_date",
+              "displayName": "invoice_date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "due_date",
+              "displayName": "due_date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "currency",
+              "displayName": "currency",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "total_amount",
+              "displayName": "total_amount",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "line_items_summary",
+              "displayName": "line_items_summary",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "confidence_score",
+              "displayName": "confidence_score",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "sender_email",
+              "displayName": "sender_email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf1b-sheets-inv",
+      "name": "Google Sheets - Append Invoice",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1020,
+        -320
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500,
+      "onError": "continueErrorOutput",
+      "notes": "Connect your Google Sheets OAuth2 credential and set your Spreadsheet ID before activating."
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $('Format Invoice Summary').first().json;\nreturn [{\n  json: {\n    ...d,\n    integrations: {\n      google_sheets: 'appended',\n      gmail_alert: 'not_applicable'\n    }\n  }\n}];"
+      },
+      "id": "wf1b-resp-inv-build",
+      "name": "Build Invoice Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1280,
+        -320
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $input.first().json;\nconst ex = d.extracted;\nreturn [{\n  json: {\n    status: 'processed',\n    source_type: 'lead',\n    route: ex.urgency_tier === 'High' ? 'sales_priority_queue' : 'sales_nurture_queue',\n    summary: `[${ex.urgency_tier}] Lead ${ex.contact_name} (${ex.company}) \u2014 ${ex.budget_signal}`,\n    sender_email: d.sender_email,\n    subject: d.subject,\n    extracted: ex,\n    model_version: d.model_version,\n    processed_at: d.processed_at\n  }\n}];"
+      },
+      "id": "wf1b-format-lead",
+      "name": "Format Lead Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        760,
+        -20
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_DEMO_SPREADSHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Leads"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "processed_at": "={{ $json.processed_at }}",
+            "urgency_tier": "={{ $json.extracted.urgency_tier }}",
+            "contact_name": "={{ $json.extracted.contact_name }}",
+            "company": "={{ $json.extracted.company }}",
+            "budget_signal": "={{ $json.extracted.budget_signal }}",
+            "intent_summary": "={{ $json.extracted.intent_summary }}",
+            "recommended_next_action": "={{ $json.extracted.recommended_next_action }}",
+            "sender_email": "={{ $json.sender_email }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "processed_at",
+              "displayName": "processed_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "urgency_tier",
+              "displayName": "urgency_tier",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "contact_name",
+              "displayName": "contact_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "company",
+              "displayName": "company",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "budget_signal",
+              "displayName": "budget_signal",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "intent_summary",
+              "displayName": "intent_summary",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "recommended_next_action",
+              "displayName": "recommended_next_action",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "sender_email",
+              "displayName": "sender_email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf1b-sheets-lead",
+      "name": "Google Sheets - Append Lead",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1020,
+        -20
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500,
+      "onError": "continueErrorOutput",
+      "notes": "Connect your Google Sheets OAuth2 credential and set your Spreadsheet ID before activating."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "wf1b-cond-high",
+              "leftValue": "={{ $('Format Lead Summary').first().json.extracted.urgency_tier }}",
+              "rightValue": "High",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf1b-if-high",
+      "name": "Is High Urgency Lead?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1280,
+        -20
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "REPLACE_WITH_DEMO_ALERT_EMAIL",
+        "subject": "=[HIGH-URGENCY LEAD] {{ $('Format Lead Summary').first().json.extracted.contact_name }} ({{ $('Format Lead Summary').first().json.extracted.company }})",
+        "emailType": "text",
+        "message": "=New High-Urgency Inbound Lead Logged to TradeOps_Demo_Tracker\n\nContact: {{ $('Format Lead Summary').first().json.extracted.contact_name }}\nCompany: {{ $('Format Lead Summary').first().json.extracted.company }}\nSender: {{ $('Format Lead Summary').first().json.sender_email }}\nBudget Signal: {{ $('Format Lead Summary').first().json.extracted.budget_signal }}\nIntent: {{ $('Format Lead Summary').first().json.extracted.intent_summary }}\nRecommended Next Action: {{ $('Format Lead Summary').first().json.extracted.recommended_next_action }}\nProcessed At: {{ $('Format Lead Summary').first().json.processed_at }}",
+        "options": {}
+      },
+      "id": "wf1b-gmail-alert",
+      "name": "Gmail - Send High-Urgency Alert",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1540,
+        -100
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500,
+      "onError": "continueErrorOutput",
+      "notes": "Connect your Gmail OAuth2 credential and set your recipient email before activating."
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $('Format Lead Summary').first().json;\nreturn [{\n  json: {\n    ...d,\n    integrations: {\n      google_sheets: 'appended',\n      gmail_alert: 'sent'\n    }\n  }\n}];"
+      },
+      "id": "wf1b-resp-lead-sent",
+      "name": "Build Lead Response (Alert Sent)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1800,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $('Format Lead Summary').first().json;\nreturn [{\n  json: {\n    ...d,\n    integrations: {\n      google_sheets: 'appended',\n      gmail_alert: 'skipped'\n    }\n  }\n}];"
+      },
+      "id": "wf1b-resp-lead-skip",
+      "name": "Build Lead Response (Alert Skipped)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "wf1b-respond-200",
+      "name": "Respond 200 Success",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        2060,
+        -140
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook - Ingest Document (Live)": {
+      "main": [
+        [
+          {
+            "node": "Validate & Normalize",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate & Normalize": {
+      "main": [
+        [
+          {
+            "node": "Is Valid Payload?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Valid Payload?": {
+      "main": [
+        [
+          {
+            "node": "AI Extract (Gemini)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 400 Validation Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Extract (Gemini)": {
+      "main": [
+        [
+          {
+            "node": "Parse & Validate AI Output",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Error Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse & Validate AI Output": {
+      "main": [
+        [
+          {
+            "node": "Parse Succeeded?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Succeeded?": {
+      "main": [
+        [
+          {
+            "node": "Route by Source Type",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Error Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Error Response": {
+      "main": [
+        [
+          {
+            "node": "Respond 502 Processing Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by Source Type": {
+      "main": [
+        [
+          {
+            "node": "Format Invoice Summary",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Lead Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Invoice Summary": {
+      "main": [
+        [
+          {
+            "node": "Google Sheets - Append Invoice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Sheets - Append Invoice": {
+      "main": [
+        [
+          {
+            "node": "Build Invoice Response",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Error Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Invoice Response": {
+      "main": [
+        [
+          {
+            "node": "Respond 200 Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Lead Summary": {
+      "main": [
+        [
+          {
+            "node": "Google Sheets - Append Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Sheets - Append Lead": {
+      "main": [
+        [
+          {
+            "node": "Is High Urgency Lead?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Error Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is High Urgency Lead?": {
+      "main": [
+        [
+          {
+            "node": "Gmail - Send High-Urgency Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Lead Response (Alert Skipped)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail - Send High-Urgency Alert": {
+      "main": [
+        [
+          {
+            "node": "Build Lead Response (Alert Sent)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Error Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Lead Response (Alert Sent)": {
+      "main": [
+        [
+          {
+            "node": "Respond 200 Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Lead Response (Alert Skipped)": {
+      "main": [
+        [
+          {
+            "node": "Respond 200 Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "staticData": null,
+  "pinData": {}
+}

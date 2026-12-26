@@ -87,6 +87,22 @@ For `"lead"`, Gemini extracts `contact_name`, `company`, `budget_signal`, `urgen
 
 ---
 
+## Workflow 1B — Live Google Sheets & Gmail Demo (OAuth2)
+
+**File:** `workflows/workflow1b_live_sheets_gmail.json`  
+**Endpoint:** `POST http://localhost:5678/webhook/ingest-document-live`  
+**Test Harness:** `scripts/test_workflow1_live.py`  
+**Sheet Schema & Template:** `demos/google_sheet_headers.md` and `demos/TradeOps_Demo_Tracker.xlsx`
+
+An upgrade of Workflow 1 wired to real **Google Sheets OAuth2** and **Gmail OAuth2** credentials for live end-to-end demos while keeping the original mock-ready Workflow 1 intact:
+
+- **Invoice branch:** Extracts structured fields via Gemini (`gemini-3.5-flash-lite`), appends a row to the **`Invoices`** tab (`A1:J1`), and returns HTTP `200` with `"google_sheets": "appended"`.
+- **Lead branch:** Extracts structured fields via Gemini, appends a row to the **`Leads`** tab (`A1:H1`), and if `urgency_tier === "High"`, sends a concise alert email via **Gmail OAuth2** to the configured sandbox recipient — returning HTTP `200` with `"google_sheets": "appended"` and `"gmail_alert": "sent"` (or `"skipped"` for non-high urgency).
+- **Reliability:** Retains strict HTTP `400` input validation, 3 retries / 1.5s backoff on Gemini, Sheets, and Gmail nodes, and `continueErrorOutput` routed to a structured HTTP `502` error handler.
+- **Setup:** Upload `demos/TradeOps_Demo_Tracker.xlsx` to Google Drive, save as Google Sheets, set `DEMO_SPREADSHEET_ID` and `DEMO_ALERT_EMAIL` in `.env` (and inside the imported n8n nodes), connect your Google Sheets & Gmail OAuth2 credentials, and run `python scripts/test_workflow1_live.py`.
+
+---
+
 ## Workflow 2 — Automated AI UGC Ad Creative Pipeline
 
 **File:** `workflows/workflow2_ai_ugc_ad_pipeline.json`  
