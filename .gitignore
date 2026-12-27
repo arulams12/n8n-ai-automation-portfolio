@@ -1,5 +1,6 @@
 .env
 .agents/mcp_config.json
+.gig_watcher_state.json
 __pycache__/
 .venv/
 *.mp4
